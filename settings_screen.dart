@@ -16,7 +16,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   double _touchOpacity = 0.5;
   double _touchScale = 1.0;
 
-  final List> _resolutions = [
+  final _resolutions = [
     {'label': '1x PSP (480x272) - أسرع أداء', 'value': '480x272'},
     {'label': '2x PSP (960x544) - متوازن', 'value': '960x544'},
     {'label': '3x PSP (1440x816) - دقة عالية', 'value': '1440x816'},
