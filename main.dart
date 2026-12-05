@@ -84,6 +84,9 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
   static const _supportedExts = ['.iso', '.cso', '.chd', '.pbp', '.elf', '.prx'];
 
   List<GameItem> _games = [];
+  Set<String> _favorites = {};
+  String _searchQuery = '';
+  bool _showFavoritesOnly = false;
   bool _isLoading = true;
   bool _isExtracting = false;
 
@@ -105,8 +108,9 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
   Future<void> _loadGames() async {
     setState(() => _isLoading = true);
     final List<GameItem> loaded = [];
+    final prefs = await SharedPreferences.getInstance();
+    final savedFavs = prefs.getStringList('favorite_games') ?? [];
 
-    // 1. قراءة الألعاب المستخرجة داخل ذاكرة التطبيق
     try {
       final gamesDir = await _getInternalGamesDir();
       await for (final entity in gamesDir.list(recursive: true)) {
@@ -125,9 +129,7 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
       }
     } catch (_) {}
 
-    // 2. قراءة الألعاب من المجلدات الخارجية (SAF)
     try {
-      final prefs = await SharedPreferences.getInstance();
       final folders = prefs.getStringList('saf_folders') ?? [];
       for (final uri in folders) {
         try {
@@ -155,9 +157,33 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
     if (mounted) {
       setState(() {
         _games = loaded;
+        _favorites = savedFavs.toSet();
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _toggleFavorite(String path) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      if (_favorites.contains(path)) {
+        _favorites.remove(path);
+      } else {
+        _favorites.add(path);
+      }
+    });
+    await prefs.setStringList('favorite_games', _favorites.toList());
+  }
+
+  List<GameItem> get _filteredGames {
+    return _games.where((g) {
+      if (_showFavoritesOnly && !_favorites.contains(g.path)) return false;
+      if (_searchQuery.isNotEmpty &&
+          !g.name.toLowerCase().contains(_searchQuery.toLowerCase())) {
+        return false;
+      }
+      return true;
+    }).toList();
   }
 
   Future<void> _pickExternalFolder() async {
@@ -230,12 +256,18 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
       final resolution = prefs.getString('ppsspp_resolution') ?? '960x544';
       final frameskip = prefs.getString('ppsspp_frameskip') ?? '0';
       final autoFrameskip = prefs.getString('ppsspp_auto_frameskip') ?? 'disabled';
+      final cheats = prefs.getString('ppsspp_cheats') ?? 'disabled';
+      final touchOpacity = prefs.getDouble('touch_opacity') ?? 0.5;
+      final touchScale = prefs.getDouble('touch_scale') ?? 1.0;
 
       await _channel.invokeMethod('launchGame', {
         'path': game.path,
         'resolution': resolution,
         'frameskip': frameskip,
         'autoFrameskip': autoFrameskip,
+        'cheats': cheats,
+        'touchOpacity': touchOpacity,
+        'touchScale': touchScale,
       });
     } catch (e) {
       if (mounted) {
@@ -284,10 +316,20 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final visibleGames = _filteredGames;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('مكتبة ألعاب PSP'),
         actions: [
+          IconButton(
+            icon: Icon(
+              _showFavoritesOnly ? Icons.star : Icons.star_border,
+              color: _showFavoritesOnly ? Colors.amber : Colors.white,
+            ),
+            tooltip: 'المفضلة',
+            onPressed: () => setState(() => _showFavoritesOnly = !_showFavoritesOnly),
+          ),
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
             tooltip: 'إضافة مجلد ألعاب',
@@ -310,78 +352,111 @@ class _GameLibraryScreenState extends State<GameLibraryScreen> {
           ),
         ],
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _games.isEmpty
-              ? const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(24.0),
-                    child: Text(
-                      'لا توجد ألعاب بعد.\nأضف مجلد ألعاب من الأعلى أو فك ضغط ملف من الزر بالأسفل.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 16, color: Colors.white70),
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
-                  itemCount: _games.length,
-                  itemBuilder: (context, index) {
-                    final game = _games[index];
-                    return Card(
-                      color: const Color(0xFF1E1E2C),
-                      margin: const EdgeInsets.only(bottom: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        leading: CircleAvatar(
-                          backgroundColor: const Color(0xFF2196F3),
-                          child: Text(
-                            game.extension,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                        title: Text(
-                          game.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        subtitle: Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            '${game.formattedSize} • ${game.isExternal ? "مجلد خارجي" : "ذاكرة التطبيق"}',
-                            style: const TextStyle(color: Colors.white70),
-                          ),
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (!game.isExternal)
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                                onPressed: () => _deleteInternalGame(game),
-                              ),
-                            IconButton(
-                              icon: const Icon(Icons.play_arrow, color: Colors.greenAccent, size: 30),
-                              onPressed: () => _launchGame(game),
-                            ),
-                          ],
-                        ),
-                        onTap: () => _launchGame(game),
-                      ),
-                    );
-                  },
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: TextField(
+              onChanged: (val) => setState(() => _searchQuery = val),
+              decoration: InputDecoration(
+                hintText: 'ابحث عن لعبة...',
+                prefixIcon: const Icon(Icons.search),
+                filled: true,
+                fillColor: const Color(0xFF1E1E2C),
+                contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
                 ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : visibleGames.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24.0),
+                          child: Text(
+                            _showFavoritesOnly
+                                ? 'لا توجد ألعاب في المفضلة بعد.'
+                                : 'لا توجد ألعاب بعد.\nأضف مجلد ألعاب من الأعلى أو فك ضغط ملف من الزر بالأسفل.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 16, color: Colors.white70),
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 90),
+                        itemCount: visibleGames.length,
+                        itemBuilder: (context, index) {
+                          final game = visibleGames[index];
+                          final isFav = _favorites.contains(game.path);
+                          return Card(
+                            color: const Color(0xFF1E1E2C),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              leading: CircleAvatar(
+                                backgroundColor: const Color(0xFF2196F3),
+                                child: Text(
+                                  game.extension,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              title: Text(
+                                game.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '${game.formattedSize} • ${game.isExternal ? "مجلد خارجي" : "ذاكرة التطبيق"}',
+                                  style: const TextStyle(color: Colors.white70),
+                                ),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    icon: Icon(
+                                      isFav ? Icons.star : Icons.star_border,
+                                      color: isFav ? Colors.amber : Colors.white54,
+                                    ),
+                                    onPressed: () => _toggleFavorite(game.path),
+                                  ),
+                                  if (!game.isExternal)
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                                      onPressed: () => _deleteInternalGame(game),
+                                    ),
+                                  IconButton(
+                                    icon: const Icon(Icons.play_arrow, color: Colors.greenAccent, size: 30),
+                                    onPressed: () => _launchGame(game),
+                                  ),
+                                ],
+                              ),
+                              onTap: () => _launchGame(game),
+                            ),
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _isExtracting ? null : _pickAndExtractArchive,
         backgroundColor: const Color(0xFF2196F3),
