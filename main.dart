@@ -11,22 +11,6 @@ void main() {
   runApp(const PspEmulatorApp());
 }
 
-class GameItem {
-  final String name;
-  final String pathOrUri;
-  final int sizeBytes;
-  final bool isSaf;
-
-  GameItem({
-    required this.name,
-    required this.pathOrUri,
-    required this.sizeBytes,
-    required this.isSaf,
-  });
-
-  String get extension => name.split('.').last.toUpperCase();
-}
-
 class PspEmulatorApp extends StatelessWidget {
   const PspEmulatorApp({super.key});
 
@@ -36,33 +20,72 @@ class PspEmulatorApp extends StatelessWidget {
       title: 'محاكي PSP',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF0F111A),
-        colorScheme: const ColorScheme.dark(primary: Color(0xFF3B82F6)),
+        scaffoldBackgroundColor: const Color(0xFF12121A),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF1C1C28),
+          elevation: 0,
+        ),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF4A90E2),
+          secondary: Color(0xFF4CAF50),
+        ),
       ),
-      home: const Directionality(
-        textDirection: TextDirection.rtl,
-        child: GamesLibraryScreen(),
-      ),
+      builder: (context, child) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: child!,
+        );
+      },
+      home: const GameLibraryScreen(),
     );
   }
 }
 
-class GamesLibraryScreen extends StatefulWidget {
-  const GamesLibraryScreen({super.key});
+class GameItem {
+  final String name;
+  final String path;
+  final int size;
+  final bool isExternal;
 
-  @override
-  State<GamesLibraryScreen> createState() => _GamesLibraryScreenState();
+  GameItem({
+    required this.name,
+    required this.path,
+    required this.size,
+    required this.isExternal,
+  });
+
+  String get extension {
+    final dot = name.lastIndexOf('.');
+    if (dot == -1) return 'ISO';
+    return name.substring(dot + 1).toUpperCase();
+  }
+
+  String get formattedSize {
+    if (size >= 1024 * 1024 * 1024) {
+      return '${(size / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    } else if (size >= 1024 * 1024) {
+      return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+    } else if (size >= 1024) {
+      return '${(size / 1024).toStringAsFixed(1)} KB';
+    }
+    return '$size B';
+  }
 }
 
-class _GamesLibraryScreenState extends State<GamesLibraryScreen> {
+class GameLibraryScreen extends StatefulWidget {
+  const GameLibraryScreen({super.key});
+
+  @override
+  State<GameLibraryScreen> createState() => _GameLibraryScreenState();
+}
+
+class _GameLibraryScreenState extends State<GameLibraryScreen> {
   static const _channel = MethodChannel('com.example.psp_app/emulator');
-  static const _safFoldersKey = 'saf_folders';
+  static const _supportedExts = ['.iso', '.cso', '.chd', '.pbp', '.elf', '.prx'];
 
   List<GameItem> _games = [];
   bool _isLoading = true;
   bool _isExtracting = false;
-  double _extractProgress = 0.0;
-  String _statusMessage = '';
 
   @override
   void initState() {
@@ -70,172 +93,193 @@ class _GamesLibraryScreenState extends State<GamesLibraryScreen> {
     _loadGames();
   }
 
-  Future<Directory> _getGamesDir() async {
+  Future<Directory> _getInternalGamesDir() async {
     final appDir = await getApplicationDocumentsDirectory();
-    final gamesDir = Directory('${appDir.path}/psp_games');
-    if (!gamesDir.existsSync()) {
-      gamesDir.createSync(recursive: true);
+    final gamesDir = Directory('${appDir.parent.path}/files/games');
+    if (!await gamesDir.exists()) {
+      await gamesDir.create(recursive: true);
     }
     return gamesDir;
   }
 
   Future<void> _loadGames() async {
     setState(() => _isLoading = true);
-    final combined = <GameItem>[];
-    final seenKeys = <String>{};
+    final List<GameItem> loaded = [];
 
-    // 1. الألعاب المستخرجة داخل مجلد التطبيق
-    final gamesDir = await _getGamesDir();
-    final localFiles = gamesDir
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where((f) {
-          final lower = f.path.toLowerCase();
-          return lower.endsWith('.iso') || lower.endsWith('.cso');
-        });
-
-    for (final file in localFiles) {
-      if (seenKeys.add(file.path)) {
-        combined.add(GameItem(
-          name: file.path.split(Platform.pathSeparator).last,
-          pathOrUri: file.path,
-          sizeBytes: file.lengthSync(),
-          isSaf: false,
-        ));
-      }
-    }
-
-    // 2. الألعاب القادمة من مجلدات SAF
-    final prefs = await SharedPreferences.getInstance();
-    final safFolders = prefs.getStringList(_safFoldersKey) ?? [];
-
-    for (final treeUri in safFolders) {
-      try {
-        final List<dynamic> items = await _channel.invokeMethod(
-          'listSafGames',
-          {'treeUri': treeUri},
-        );
-        for (final raw in items) {
-          final map = Map<String, String>.from(raw);
-          final uri = map['uri'] ?? '';
-          if (uri.isNotEmpty && seenKeys.add(uri)) {
-            combined.add(GameItem(
-              name: map['name'] ?? 'لعبة غير معروفة',
-              pathOrUri: uri,
-              sizeBytes: int.tryParse(map['size'] ?? '0') ?? 0,
-              isSaf: true,
+    // 1. قراءة الألعاب المستخرجة داخل ذاكرة التطبيق
+    try {
+      final gamesDir = await _getInternalGamesDir();
+      await for (final entity in gamesDir.list(recursive: true)) {
+        if (entity is File) {
+          final lower = entity.path.toLowerCase();
+          if (_supportedExts.any((ext) => lower.endsWith(ext))) {
+            final stat = await entity.stat();
+            loaded.add(GameItem(
+              name: entity.uri.pathSegments.last,
+              path: entity.path,
+              size: stat.size,
+              isExternal: false,
             ));
           }
         }
-      } on PlatformException {
-        // تجاهل المجلد إذا أُلغيت صلاحيته أو حُذف
       }
-    }
+    } catch (_) {}
 
-    combined.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    // 2. قراءة الألعاب من المجلدات الخارجية (SAF)
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final folders = prefs.getStringList('saf_folders') ?? [];
+      for (final uri in folders) {
+        try {
+          final result = await _channel.invokeMethod<List<dynamic>>(
+            'scanFolder',
+            {'uri': uri},
+          );
+          if (result != null) {
+            for (final item in result) {
+              final map = Map<String, dynamic>.from(item as Map);
+              loaded.add(GameItem(
+                name: map['name']?.toString() ?? 'لعبة',
+                path: map['path']?.toString() ?? '',
+                size: (map['size'] as num?)?.toInt() ?? 0,
+                isExternal: true,
+              ));
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+
+    loaded.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
     if (mounted) {
       setState(() {
-        _games = combined;
+        _games = loaded;
         _isLoading = false;
       });
     }
   }
 
-  Future<void> _pickSafFolder() async {
+  Future<void> _pickExternalFolder() async {
     try {
-      final String? treeUri = await _channel.invokeMethod('pickSafFolder');
-      if (treeUri == null) return;
-
-      final prefs = await SharedPreferences.getInstance();
-      final folders = prefs.getStringList(_safFoldersKey) ?? [];
-      if (!folders.contains(treeUri)) {
-        folders.add(treeUri);
-        await prefs.setStringList(_safFoldersKey, folders);
+      final uri = await _channel.invokeMethod<String>('pickFolder');
+      if (uri != null && uri.isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        final folders = prefs.getStringList('saf_folders') ?? [];
+        if (!folders.contains(uri)) {
+          folders.add(uri);
+          await prefs.setStringList('saf_folders', folders);
+        }
+        await _loadGames();
       }
-
-      await _loadGames();
-      _showSnackBar('تمت إضافة المجلد وتحديث المكتبة');
-    } on PlatformException catch (e) {
-      _showSnackBar('تعذر فتح المجلد: ${e.message}');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إضافة المجلد: $e')),
+        );
+      }
     }
   }
 
-  Future<void> _pickAndExtractZip() async {
-    final result = await FilePicker.platform.pickFiles(
+  Future<void> _pickAndExtractArchive() async {
+    final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['zip'],
+      allowedExtensions: ['zip', '7z', 'rar'],
     );
-    if (result == null || result.files.single.path == null) return;
 
-    final gamesDir = await _getGamesDir();
-    setState(() {
-      _isExtracting = true;
-      _extractProgress = 0.0;
-      _statusMessage = 'جاري فك ضغط اللعبة...';
-    });
+    if (picked == null || picked.files.single.path == null) return;
+
+    final filePath = picked.files.single.path!;
+    final lowerPath = filePath.toLowerCase();
+
+    setState(() => _isExtracting = true);
 
     try {
-      await ZipFile.extractToDirectory(
-        zipFile: File(result.files.single.path!),
-        destinationDir: gamesDir,
-        onExtracting: (zipEntry, progress) {
-          setState(() => _extractProgress = progress / 100.0);
-          return ZipFileOperation.includeItem;
-        },
-      );
+      if (lowerPath.endsWith('.zip')) {
+        final gamesDir = await _getInternalGamesDir();
+        await ZipFile.extractToDirectory(
+          zipFile: File(filePath),
+          destinationDir: gamesDir,
+        );
+      } else if (lowerPath.endsWith('.7z') || lowerPath.endsWith('.rar')) {
+        await _channel.invokeMethod('extractArchive', {'path': filePath});
+      }
+
       await _loadGames();
-      _showSnackBar('تم فك الضغط وإضافة اللعبة للمكتبة');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم فك ضغط اللعبة وإضافتها للمكتبة بنجاح')),
+        );
+      }
     } catch (e) {
-      _showSnackBar('فشل فك الضغط: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('فشل فك الضغط: $e')),
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isExtracting = false);
+      if (mounted) {
+        setState(() => _isExtracting = false);
+      }
     }
   }
 
   Future<void> _launchGame(GameItem game) async {
-    final prefs = await SharedPreferences.getInstance();
-    final resolution = prefs.getString('ppsspp_resolution') ?? '960x544';
-    final frameskip = prefs.getString('ppsspp_frameskip') ?? '0';
-    final autoFrameskip = (prefs.getBool('ppsspp_auto_frameskip') ?? false)
-        ? 'enabled'
-        : 'disabled';
-
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final resolution = prefs.getString('ppsspp_resolution') ?? '960x544';
+      final frameskip = prefs.getString('ppsspp_frameskip') ?? '0';
+      final autoFrameskip = prefs.getString('ppsspp_auto_frameskip') ?? 'disabled';
+
       await _channel.invokeMethod('launchGame', {
-        'romPath': game.pathOrUri,
+        'path': game.path,
         'resolution': resolution,
         'frameskip': frameskip,
         'autoFrameskip': autoFrameskip,
       });
-    } on PlatformException catch (e) {
-      _showSnackBar('تعذر تشغيل اللعبة: ${e.message}');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تشغيل اللعبة: $e')),
+        );
+      }
     }
   }
 
-  Future<void> _deleteLocalGame(GameItem game) async {
-    if (game.isSaf) {
-      _showSnackBar('هذه اللعبة موجودة في مجلد خارجي (SAF) ولا يمكن حذفها من هنا');
-      return;
-    }
-    final file = File(game.pathOrUri);
-    if (file.existsSync()) {
-      await file.delete();
-      await _loadGames();
-      _showSnackBar('تم حذف اللعبة المستخرجة');
-    }
-  }
+  Future<void> _deleteInternalGame(GameItem game) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف اللعبة'),
+        content: Text('هل تريد حذف "${game.name}" من ذاكرة التطبيق؟'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
 
-  String _formatSize(int bytes) {
-    final mb = bytes / (1024 * 1024);
-    return mb >= 1024
-        ? '${(mb / 1024).toStringAsFixed(2)} GB'
-        : '${mb.toStringAsFixed(1)} MB';
-  }
-
-  void _showSnackBar(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    if (confirm == true) {
+      try {
+        final file = File(game.path);
+        if (await file.exists()) {
+          await file.delete();
+        }
+        await _loadGames();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('فشل الحذف: $e')),
+          );
+        }
+      }
+    }
   }
 
   @override
@@ -243,114 +287,112 @@ class _GamesLibraryScreenState extends State<GamesLibraryScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('مكتبة ألعاب PSP'),
-        backgroundColor: const Color(0xFF1A1D2D),
         actions: [
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
-            onPressed: _isExtracting ? null : _pickSafFolder,
-            tooltip: 'إضافة مجلد ألعاب (SAF)',
+            tooltip: 'إضافة مجلد ألعاب',
+            onPressed: _pickExternalFolder,
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: _isExtracting ? null : _loadGames,
-            tooltip: 'تحديث المكتبة',
+            tooltip: 'تحديث',
+            onPressed: _loadGames,
           ),
           IconButton(
             icon: const Icon(Icons.settings),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
             tooltip: 'الإعدادات',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              );
+            },
           ),
         ],
       ),
-      body: Column(
-        children: [
-          if (_isExtracting)
-            Container(
-              padding: const EdgeInsets.all(16),
-              color: const Color(0xFF1E293B),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(_statusMessage, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  LinearProgressIndicator(
-                    value: _extractProgress > 0 ? _extractProgress : null,
-                    minHeight: 8,
-                    borderRadius: BorderRadius.circular(4),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _games.isEmpty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24.0),
+                    child: Text(
+                      'لا توجد ألعاب بعد.\nأضف مجلد ألعاب من الأعلى أو فك ضغط ملف من الزر بالأسفل.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 16, color: Colors.white70),
+                    ),
                   ),
-                  const SizedBox(height: 4),
-                  Text('${(_extractProgress * 100).toStringAsFixed(0)}%'),
-                ],
-              ),
-            ),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _games.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'لا توجد ألعاب بعد.\nأضف مجلد ألعاب من الأعلى أو فك ضغط ملف ZIP من الزر بالأسفل.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.grey, fontSize: 15),
-                        ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.all(12),
-                        itemCount: _games.length,
-                        itemBuilder: (context, index) {
-                          final game = _games[index];
-                          return Card(
-                            color: const Color(0xFF1A1D2D),
-                            margin: const EdgeInsets.only(bottom: 10),
-                            child: ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor: game.extension == 'ISO'
-                                    ? Colors.blue
-                                    : Colors.purple,
-                                child: Text(
-                                  game.extension,
-                                  style: const TextStyle(fontSize: 11, color: Colors.white),
-                                ),
-                              ),
-                              title: Text(
-                                game.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(
-                                '${_formatSize(game.sizeBytes)} • ${game.isSaf ? "مجلد خارجي" : "مستخرجة"}',
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    icon: const Icon(Icons.play_arrow, color: Colors.greenAccent, size: 30),
-                                    onPressed: () => _launchGame(game),
-                                    tooltip: 'تشغيل',
-                                  ),
-                                  if (!game.isSaf)
-                                    IconButton(
-                                      icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                                      onPressed: () => _deleteLocalGame(game),
-                                      tooltip: 'حذف',
-                                    ),
-                                ],
-                              ),
-                              onTap: () => _launchGame(game),
-                            ),
-                          );
-                        },
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
+                  itemCount: _games.length,
+                  itemBuilder: (context, index) {
+                    final game = _games[index];
+                    return Card(
+                      color: const Color(0xFF1E1E2C),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
-          ),
-        ],
-      ),
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        leading: CircleAvatar(
+                          backgroundColor: const Color(0xFF2196F3),
+                          child: Text(
+                            game.extension,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          game.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '${game.formattedSize} • ${game.isExternal ? "مجلد خارجي" : "ذاكرة التطبيق"}',
+                            style: const TextStyle(color: Colors.white70),
+                          ),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!game.isExternal)
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                                onPressed: () => _deleteInternalGame(game),
+                              ),
+                            IconButton(
+                              icon: const Icon(Icons.play_arrow, color: Colors.greenAccent, size: 30),
+                              onPressed: () => _launchGame(game),
+                            ),
+                          ],
+                        ),
+                        onTap: () => _launchGame(game),
+                      ),
+                    );
+                  },
+                ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _isExtracting ? null : _pickAndExtractZip,
-        icon: const Icon(Icons.folder_zip_outlined),
-        label: const Text('فك ضغط ZIP'),
+        onPressed: _isExtracting ? null : _pickAndExtractArchive,
+        backgroundColor: const Color(0xFF2196F3),
+        icon: _isExtracting
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+              )
+            : const Icon(Icons.folder_zip),
+        label: Text(_isExtracting ? 'جاري فك الضغط...' : 'فك ضغط ZIP / 7z / RAR'),
       ),
     );
   }
