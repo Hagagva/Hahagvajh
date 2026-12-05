@@ -12,20 +12,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _resolution = '960x544';
   String _frameskip = '0';
   bool _autoFrameskip = false;
+  bool _cheatsEnabled = false;
+  double _touchOpacity = 0.5;
+  double _touchScale = 1.0;
 
-  final Map<String, String> _resolutions = {
-    '480x272': '1x PSP (أسرع أداء)',
-    '960x544': '2x PSP (موصى به)',
-    '1440x816': '3x PSP (دقة عالية)',
-    '1920x1088': '4x PSP (Full HD)',
-  };
-
-  final Map<String, String> _frameskipOptions = {
-    '0': 'معطل (0)',
-    '1': 'تخطي إطار واحد (1)',
-    '2': 'تخطي إطارين (2)',
-    '3': 'تخطي 3 إطارات (3)',
-  };
+  final List> _resolutions = [
+    {'label': '1x PSP (480x272) - أسرع أداء', 'value': '480x272'},
+    {'label': '2x PSP (960x544) - متوازن', 'value': '960x544'},
+    {'label': '3x PSP (1440x816) - دقة عالية', 'value': '1440x816'},
+    {'label': '4x Full HD (1920x1088) - للأجهزة القوية', 'value': '1920x1088'},
+  ];
 
   @override
   void initState() {
@@ -38,7 +34,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _resolution = prefs.getString('ppsspp_resolution') ?? '960x544';
       _frameskip = prefs.getString('ppsspp_frameskip') ?? '0';
-      _autoFrameskip = prefs.getBool('ppsspp_auto_frameskip') ?? false;
+      _autoFrameskip = (prefs.getString('ppsspp_auto_frameskip') ?? 'disabled') == 'enabled';
+      _cheatsEnabled = (prefs.getString('ppsspp_cheats') ?? 'disabled') == 'enabled';
+      _touchOpacity = prefs.getDouble('touch_opacity') ?? 0.5;
+      _touchScale = prefs.getDouble('touch_scale') ?? 1.0;
     });
   }
 
@@ -46,64 +45,139 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('ppsspp_resolution', _resolution);
     await prefs.setString('ppsspp_frameskip', _frameskip);
-    await prefs.setBool('ppsspp_auto_frameskip', _autoFrameskip);
+    await prefs.setString('ppsspp_auto_frameskip', _autoFrameskip ? 'enabled' : 'disabled');
+    await prefs.setString('ppsspp_cheats', _cheatsEnabled ? 'enabled' : 'disabled');
+    await prefs.setDouble('touch_opacity', _touchOpacity);
+    await prefs.setDouble('touch_scale', _touchScale);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم حفظ الإعدادات بنجاح')),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('إعدادات الرسوميات والأداء'),
-          backgroundColor: const Color(0xFF1A1D2D),
-        ),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Text('دقة الرسوميات الداخلية (Resolution)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String>(
-              value: _resolution,
-              dropdownColor: const Color(0xFF1A1D2D),
-              decoration: const InputDecoration(border: OutlineInputBorder()),
-              items: _resolutions.entries.map((e) {
-                return DropdownMenuItem(value: e.key, child: Text(e.value));
-              }).toList(),
-              onChanged: (val) {
-                if (val == null) return;
-                setState(() => _resolution = val);
-                _saveSettings();
-              },
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('إعدادات المحاكي'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.save),
+            tooltip: 'حفظ',
+            onPressed: _saveSettings,
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'الرسوميات والأداء',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF4A90E2)),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            color: const Color(0xFF1E1E2C),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('دقة الرسوميات الداخلية'),
+                  DropdownButton<String>(
+                    value: _resolution,
+                    isExpanded: true,
+                    dropdownColor: const Color(0xFF1E1E2C),
+                    items: _resolutions
+                        .map((r) => DropdownMenuItem(
+                              value: r['value'],
+                              child: Text(r['label']!),
+                            ))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) setState(() => _resolution = val);
+                    },
+                  ),
+                  const Divider(),
+                  const Text('تخطي الإطارات (Frameskip)'),
+                  DropdownButton<String>(
+                    value: _frameskip,
+                    isExpanded: true,
+                    dropdownColor: const Color(0xFF1E1E2C),
+                    items: const [
+                      DropdownMenuItem(value: '0', child: Text('0 (بدون تخطي)')),
+                      DropdownMenuItem(value: '1', child: Text('1 (تخطي خفيف)')),
+                      DropdownMenuItem(value: '2', child: Text('2 (تخطي متوسط)')),
+                      DropdownMenuItem(value: '3', child: Text('3 (تخطي عالي للألعاب الثقيلة)')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _frameskip = val);
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('تخطي الإطارات التلقائي'),
+                    value: _autoFrameskip,
+                    onChanged: (val) => setState(() => _autoFrameskip = val),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 24),
-            const Text('تخطي الإطارات (Frameskip)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String>(
-              value: _frameskip,
-              dropdownColor: const Color(0xFF1A1D2D),
-              decoration: const InputDecoration(border: OutlineInputBorder()),
-              items: _frameskipOptions.entries.map((e) {
-                return DropdownMenuItem(value: e.key, child: Text(e.value));
-              }).toList(),
-              onChanged: (val) {
-                if (val == null) return;
-                setState(() => _frameskip = val);
-                _saveSettings();
-              },
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'أزرار اللمس والشفرات',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF4A90E2)),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            color: const Color(0xFF1E1E2C),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('شفافية أزرار اللمس: ${(_touchOpacity * 100).round()}%'),
+                  Slider(
+                    value: _touchOpacity,
+                    min: 0.15,
+                    max: 1.0,
+                    divisions: 17,
+                    onChanged: (val) => setState(() => _touchOpacity = val),
+                  ),
+                  const Divider(),
+                  Text('حجم أزرار اللمس: ${(_touchScale * 100).round()}%'),
+                  Slider(
+                    value: _touchScale,
+                    min: 0.7,
+                    max: 1.4,
+                    divisions: 14,
+                    onChanged: (val) => setState(() => _touchScale = val),
+                  ),
+                  const Divider(),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('تفعيل الشفرات (CWCheat)'),
+                    subtitle: const Text('يسمح بتشغيل ملفات الغش داخل الألعاب'),
+                    value: _cheatsEnabled,
+                    onChanged: (val) => setState(() => _cheatsEnabled = val),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 16),
-            SwitchListTile(
-              title: const Text('تخطي الإطارات التلقائي (Auto Frameskip)'),
-              subtitle: const Text('يحافظ على سرعة اللعبة عند انخفاض FPS'),
-              value: _autoFrameskip,
-              onChanged: (val) {
-                setState(() => _autoFrameskip = val);
-                _saveSettings();
-              },
+          ),
+          const SizedBox(height: 20),
+          ElevatedButton.icon(
+            onPressed: _saveSettings,
+            icon: const Icon(Icons.check),
+            label: const Text('حفظ الإعدادات'),
+            style: ElevatedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
