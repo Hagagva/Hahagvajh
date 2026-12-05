@@ -57,7 +57,7 @@ class MainActivity : FlutterActivity() {
                 "scanFolder" -> {
                     val uriStr = call.argument<String>("uri")
                     if (uriStr == null) {
-                        result.success(emptyList>())
+                        result.success(ArrayList<Any>())
                         return@setMethodCallHandler
                     }
                     Thread {
@@ -118,8 +118,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun scanSafFolder(treeUri: Uri): List> {
-        val resultList = mutableListOf>()
+    private fun scanSafFolder(treeUri: Uri): List<Any> {
+        val resultList = ArrayList<Any>()
         val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: return resultList
 
         fun traverse(dir: DocumentFile) {
@@ -129,13 +129,11 @@ class MainActivity : FlutterActivity() {
                 } else {
                     val name = file.name ?: continue
                     if (supportedExtensions.any { name.lowercase().endsWith(it) }) {
-                        resultList.add(
-                            mapOf(
-                                "name" to name,
-                                "path" to file.uri.toString(),
-                                "size" to file.length()
-                            )
-                        )
+                        val gameMap = HashMap<String, Any>()
+                        gameMap["name"] = name
+                        gameMap["path"] = file.uri.toString()
+                        gameMap["size"] = file.length()
+                        resultList.add(gameMap)
                     }
                 }
             }
@@ -146,7 +144,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extract7z(archiveFile: File, destDir: File): List<String> {
-        val extracted = mutableListOf<String>()
+        val extracted = ArrayList<String>()
         SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
             var entry = sevenZ.nextEntry
             while (entry != null) {
