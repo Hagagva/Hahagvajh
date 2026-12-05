@@ -39,18 +39,55 @@ class EmulatorActivity : AppCompatActivity() {
             return
         }
 
-        if (rawPath.startsWith("content://")) {
-            showLoading("جاري تجهيز اللعبة للتشغيل (قد يستغرق بضع ثوانٍ)...")
-            Thread {
-                try {
-                    val localFile = copySafToCache(Uri.parse(rawPath))
-                    runOnUiThread { startEmulator(localFile.absolutePath, coreFile.absolutePath, rawPath) }
-                } catch (e: Throwable) {
-                    runOnUiThread { showError("فشل قراءة اللعبة من المجلد الخارجي:\n${e.message}") }
+        showLoading("جاري تجهيز ملفات النظام واللعبة...")
+        Thread {
+            try {
+                // 1. استخراج ملفات نظام PPSSPP من الـ APK إلى system/PPSSPP (مرة واحدة فقط)
+                val systemDir = File(filesDir, "system").apply { mkdirs() }
+                ensurePpssppAssets(systemDir)
+
+                // 2. تجهيز مسار اللعبة (نسخها للذاكرة المؤقتة إذا كانت من مجلد خارجي)
+                val gamePath = if (rawPath.startsWith("content://")) {
+                    copySafToCache(Uri.parse(rawPath)).absolutePath
+                } else {
+                    rawPath
                 }
-            }.start()
+
+                runOnUiThread {
+                    startEmulator(gamePath, coreFile.absolutePath, systemDir, rawPath)
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    showError("فشل تجهيز اللعبة:\n${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun ensurePpssppAssets(systemDir: File) {
+        val targetDir = File(systemDir, "PPSSPP")
+        val marker = File(targetDir, ".assets_ready")
+        if (marker.exists()) return
+
+        copyAssetFolder("PPSSPP", targetDir)
+        marker.writeText("ok")
+    }
+
+    private fun copyAssetFolder(assetPath: String, outDir: File) {
+        val list = assets.list(assetPath) ?: return
+        if (list.isEmpty()) {
+            // إنه ملف وليس مجلداً
+            outDir.parentFile?.mkdirs()
+            assets.open(assetPath).use { input ->
+                outDir.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
         } else {
-            startEmulator(rawPath, coreFile.absolutePath, rawPath)
+            outDir.mkdirs()
+            for (item in list) {
+                copyAssetFolder("$assetPath/$item", File(outDir, item))
+            }
         }
     }
 
@@ -77,10 +114,9 @@ class EmulatorActivity : AppCompatActivity() {
         return cacheGame
     }
 
-    private fun startEmulator(gamePath: String, corePath: String, romKeySource: String) {
+    private fun startEmulator(gamePath: String, corePath: String, systemDir: File, romKeySource: String) {
         try {
             val romKey = romKeySource.hashCode().toString()
-            val systemDir = File(filesDir, "system").apply { mkdirs() }
             val savesDir = File(filesDir, "saves").apply { mkdirs() }
             val statesDir = File(filesDir, "states").apply { mkdirs() }
             stateFile = File(statesDir, "$romKey.state")
