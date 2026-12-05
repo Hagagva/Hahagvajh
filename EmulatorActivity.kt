@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -12,66 +11,132 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.documentfile.provider.DocumentFile
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.Variable
 import java.io.File
 
 class EmulatorActivity : AppCompatActivity() {
-    private lateinit var retroView: GLRetroView
+    private var retroView: GLRetroView? = null
     private lateinit var stateFile: File
-    private var romPfd: ParcelFileDescriptor? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val rawPath = intent.getStringExtra("ROM_PATH") ?: return finish()
-        val resolvedGamePath = if (rawPath.startsWith("content://")) {
-            romPfd = contentResolver.openFileDescriptor(Uri.parse(rawPath), "r")
-            val fd = romPfd?.fd ?: return finish()
-            "/proc/self/fd/$fd"
+        val rawPath = intent.getStringExtra("ROM_PATH")
+        if (rawPath == null) {
+            showError("مسار اللعبة فارغ (ROM_PATH is null)")
+            return
+        }
+
+        val coreFile = File(applicationInfo.nativeLibraryDir, "libppsspp_libretro.so")
+        if (!coreFile.exists()) {
+            showError("ملف النواة غير موجود في:\n${coreFile.absolutePath}")
+            return
+        }
+
+        if (rawPath.startsWith("content://")) {
+            showLoading("جاري تجهيز اللعبة للتشغيل (قد يستغرق بضع ثوانٍ)...")
+            Thread {
+                try {
+                    val localFile = copySafToCache(Uri.parse(rawPath))
+                    runOnUiThread { startEmulator(localFile.absolutePath, coreFile.absolutePath, rawPath) }
+                } catch (e: Throwable) {
+                    runOnUiThread { showError("فشل قراءة اللعبة من المجلد الخارجي:\n${e.message}") }
+                }
+            }.start()
         } else {
-            rawPath
+            startEmulator(rawPath, coreFile.absolutePath, rawPath)
         }
-
-        val romKey = rawPath.hashCode().toString()
-        val corePath = File(applicationInfo.nativeLibraryDir, "libppsspp_libretro.so").absolutePath
-        val systemDir = File(filesDir, "system").apply { mkdirs() }
-        val savesDir = File(filesDir, "saves").apply { mkdirs() }
-        val statesDir = File(filesDir, "states").apply { mkdirs() }
-        stateFile = File(statesDir, "$romKey.state")
-
-        val resolution = intent.getStringExtra("RESOLUTION") ?: "960x544"
-        val frameskip = intent.getStringExtra("FRAMESKIP") ?: "0"
-        val autoFrameskip = intent.getStringExtra("AUTO_FRAMESKIP") ?: "disabled"
-
-        val data = GLRetroViewData(this).apply {
-            coreFilePath = corePath
-            gameFilePath = resolvedGamePath
-            systemDirectory = systemDir.absolutePath
-            savesDirectory = savesDir.absolutePath
-            variables = arrayOf(
-                Variable("ppsspp_internal_resolution", resolution),
-                Variable("ppsspp_frameskip", frameskip),
-                Variable("ppsspp_auto_frameskip", autoFrameskip)
-            )
-        }
-
-        retroView = GLRetroView(this, data)
-        lifecycle.addObserver(retroView)
-
-        val rootLayout = FrameLayout(this)
-        rootLayout.addView(retroView)
-        addTouchControls(rootLayout)
-
-        setContentView(rootLayout)
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        romPfd?.close()
+    private fun copySafToCache(uri: Uri): File {
+        val doc = DocumentFile.fromSingleUri(this, uri)
+        val name = doc?.name ?: "game.iso"
+        val ext = if (name.lowercase().endsWith(".cso")) ".cso" else ".iso"
+        val cacheGame = File(cacheDir, "active_game_${uri.toString().hashCode()}$ext")
+
+        if (cacheGame.exists() && doc != null && cacheGame.length() == doc.length()) {
+            return cacheGame
+        }
+
+        cacheDir.listFiles()?.forEach {
+            if (it.name.startsWith("active_game_")) it.delete()
+        }
+
+        contentResolver.openInputStream(uri)?.use { input ->
+            cacheGame.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 1024 * 1024)
+            }
+        } ?: throw IllegalStateException("تعذر فتح ملف اللعبة من SAF")
+
+        return cacheGame
+    }
+
+    private fun startEmulator(gamePath: String, corePath: String, romKeySource: String) {
+        try {
+            val romKey = romKeySource.hashCode().toString()
+            val systemDir = File(filesDir, "system").apply { mkdirs() }
+            val savesDir = File(filesDir, "saves").apply { mkdirs() }
+            val statesDir = File(filesDir, "states").apply { mkdirs() }
+            stateFile = File(statesDir, "$romKey.state")
+
+            val resolution = intent.getStringExtra("RESOLUTION") ?: "960x544"
+            val frameskip = intent.getStringExtra("FRAMESKIP") ?: "0"
+            val autoFrameskip = intent.getStringExtra("AUTO_FRAMESKIP") ?: "disabled"
+
+            val data = GLRetroViewData(this).apply {
+                coreFilePath = corePath
+                gameFilePath = gamePath
+                systemDirectory = systemDir.absolutePath
+                savesDirectory = savesDir.absolutePath
+                variables = arrayOf(
+                    Variable("ppsspp_internal_resolution", resolution),
+                    Variable("ppsspp_frameskip", frameskip),
+                    Variable("ppsspp_auto_frameskip", autoFrameskip)
+                )
+            }
+
+            val view = GLRetroView(this, data)
+            retroView = view
+            lifecycle.addObserver(view)
+
+            val rootLayout = FrameLayout(this)
+            rootLayout.addView(view)
+            addTouchControls(rootLayout)
+
+            setContentView(rootLayout)
+        } catch (e: Throwable) {
+            showError("خطأ أثناء تشغيل المحاكي:\n${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun showLoading(msg: String) {
+        val tv = TextView(this).apply {
+            text = msg
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.BLACK)
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setPadding(40, 40, 40, 40)
+        }
+        setContentView(tv)
+    }
+
+    private fun showError(msg: String) {
+        val tv = TextView(this).apply {
+            text = msg
+            setTextColor(Color.RED)
+            setBackgroundColor(Color.BLACK)
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setPadding(40, 40, 40, 40)
+        }
+        setContentView(tv)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -82,9 +147,9 @@ class EmulatorActivity : AppCompatActivity() {
             setBackgroundColor(Color.argb(110, 40, 40, 40))
             setOnTouchListener { _, event ->
                 when (event.action) {
-                    MotionEvent.ACTION_DOWN -> retroView.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+                    MotionEvent.ACTION_DOWN -> retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                        retroView.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
+                        retroView?.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
                 }
                 true
             }
@@ -93,7 +158,7 @@ class EmulatorActivity : AppCompatActivity() {
 
     private fun saveQuickState() {
         try {
-            val bytes = retroView.serializeState()
+            val bytes = retroView?.serializeState() ?: return
             stateFile.writeBytes(bytes)
             Toast.makeText(this, "تم حفظ اللعبة بنجاح", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
@@ -108,7 +173,7 @@ class EmulatorActivity : AppCompatActivity() {
         }
         try {
             val bytes = stateFile.readBytes()
-            val ok = retroView.unserializeState(bytes)
+            val ok = retroView?.unserializeState(bytes) ?: false
             val msg = if (ok) "تمت استعادة اللعبة" else "تعذرت استعادة الحالة"
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
@@ -158,7 +223,7 @@ class EmulatorActivity : AppCompatActivity() {
         })
 
         val analogStick = AnalogStickView(this) { x, y ->
-            retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, x, y)
+            retroView?.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, x, y)
         }
         root.addView(analogStick, FrameLayout.LayoutParams(260, 260, Gravity.BOTTOM or Gravity.START).apply {
             setMargins(80, 0, 0, 30)
