@@ -41,7 +41,21 @@ jobs:
       - name: 5. ضبط إعدادات Gradle و AndroidManifest تلقائياً
         run: |
           python3 - << 'EOF'
-          import os, re
+          import os, re, json, urllib.request
+
+          # البحث عن أحدث إصدار متاح من LibretroDroid على GitHub
+          version = "0.10.0"
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/Swordfish90/LibretroDroid/tags",
+                  headers={"User-Agent": "Mozilla/5.0"}
+              )
+              tags = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())
+              if tags:
+                  version = tags[0]["name"]
+          except Exception:
+              pass
+          print("Using LibretroDroid version:", version)
 
           # 1. إضافة JitPack إلى android/build.gradle أو build.gradle.kts
           for fname, repo_line in [
@@ -59,12 +73,12 @@ jobs:
               if os.path.exists(fname):
                   txt = open(fname).read()
                   txt = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 24' if fname.endswith('.kts') else 'minSdk 24', txt)
-                  deps = '''
-          dependencies {
-              implementation("com.github.Swordfish90:LibretroDroid:0.11.0")
+                  deps = f'''
+          dependencies {{
+              implementation("com.github.Swordfish90:LibretroDroid:{version}")
               implementation("androidx.documentfile:documentfile:1.0.1")
               implementation("androidx.appcompat:appcompat:1.6.1")
-          }
+          }}
           '''
                   if "LibretroDroid" not in txt:
                       txt += "\n" + deps
