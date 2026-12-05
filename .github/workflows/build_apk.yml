@@ -139,7 +139,7 @@ jobs:
                           txt = sdk_fix + "\n" + txt
                   open(fname, "w").write(txt)
 
-          # 2. إضافة LibretroDroid وتفعيل useLegacyPackaging لاستخراج ملف النواة .so
+          # 2. إضافة LibretroDroid ومكتبات فك ضغط 7z و RAR وتفعيل useLegacyPackaging
           for fname in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
               if os.path.exists(fname):
                   txt = open(fname).read()
@@ -152,6 +152,9 @@ jobs:
               implementation("{chosen_dep}")
               implementation("androidx.documentfile:documentfile:1.0.1")
               implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("org.apache.commons:commons-compress:1.26.1")
+              implementation("org.tukaani:xz:1.9")
+              implementation("com.github.junrar:junrar:7.5.5")
           }}
           '''
                   if "LibretroDroid" not in txt and "libretrodroid" not in txt:
