@@ -92,7 +92,7 @@ jobs:
               chosen_dep = "com.github.Swordfish90:LibretroDroid:0.9.0"
           print("Selected verified LibretroDroid dependency:", chosen_dep)
 
-          # 1. إضافة JitPack ورفع compileSdk إلى 36 لجميع الحزم الفرعية
+          # 1. إضافة JitPack ورفع compileSdk إلى 36
           for fname, repo_line, sdk_fix in [
               (
                   "android/build.gradle",
@@ -139,11 +139,14 @@ jobs:
                           txt = sdk_fix + "\n" + txt
                   open(fname, "w").write(txt)
 
-          # 2. إضافة LibretroDroid و DocumentFile وضبط minSdk = 24
+          # 2. إضافة LibretroDroid وتفعيل useLegacyPackaging لاستخراج ملف النواة .so
           for fname in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
               if os.path.exists(fname):
                   txt = open(fname).read()
                   txt = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 24' if fname.endswith('.kts') else 'minSdk 24', txt)
+                  if "useLegacyPackaging" not in txt:
+                      pkg = '\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n'
+                      txt = txt.replace("android {", "android {" + pkg, 1)
                   deps = f'''
           dependencies {{
               implementation("{chosen_dep}")
@@ -155,10 +158,12 @@ jobs:
                       txt += "\n" + deps
                   open(fname, "w").write(txt)
 
-          # 3. تسجيل EmulatorActivity في AndroidManifest.xml
+          # 3. تفعيل extractNativeLibs وتسجيل EmulatorActivity في AndroidManifest.xml
           manifest = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest):
               txt = open(manifest).read()
+              if 'extractNativeLibs' not in txt:
+                  txt = txt.replace('<application', '<application android:extractNativeLibs="true"', 1)
               activity = '''        <activity
                       android:name=".EmulatorActivity"
                       android:screenOrientation="sensorLandscape"
@@ -167,7 +172,7 @@ jobs:
               '''
               if ".EmulatorActivity" not in txt:
                   txt = txt.replace("</application>", activity + "\n    </application>")
-                  open(manifest, "w").write(txt)
+              open(manifest, "w").write(txt)
           EOF
 
       - name: 6. تحميل نواة PPSSPP تلقائياً (arm64-v8a)
