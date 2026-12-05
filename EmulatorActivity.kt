@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.view.Choreographer
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Button
@@ -22,7 +24,32 @@ import java.io.File
 
 class EmulatorActivity : AppCompatActivity() {
     private var retroView: GLRetroView? = null
-    private lateinit var stateFile: File
+    private lateinit var statesDir: File
+    private var romKey: String = "default"
+    private var currentSlot: Int = 1
+    private var isFastForward: Boolean = false
+
+    // عداد الإطارات (FPS)
+    private var fpsTextView: TextView? = null
+    private var frameCount = 0
+    private var lastFpsTime = 0L
+    private var isActivityActive = false
+
+    private val fpsCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isActivityActive) return
+            if (lastFpsTime == 0L) lastFpsTime = frameTimeNanos
+            frameCount++
+            val elapsed = frameTimeNanos - lastFpsTime
+            if (elapsed >= 1_000_000_000L) {
+                val fps = (frameCount * 1_000_000_000L / elapsed).toInt()
+                fpsTextView?.text = "FPS: $fps"
+                frameCount = 0
+                lastFpsTime = frameTimeNanos
+            }
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,11 +69,9 @@ class EmulatorActivity : AppCompatActivity() {
         showLoading("جاري تجهيز ملفات النظام واللعبة...")
         Thread {
             try {
-                // 1. استخراج ملفات نظام PPSSPP من الـ APK إلى system/PPSSPP (مرة واحدة فقط)
                 val systemDir = File(filesDir, "system").apply { mkdirs() }
                 ensurePpssppAssets(systemDir)
 
-                // 2. تجهيز مسار اللعبة (نسخها للذاكرة المؤقتة إذا كانت من مجلد خارجي)
                 val gamePath = if (rawPath.startsWith("content://")) {
                     copySafToCache(Uri.parse(rawPath)).absolutePath
                 } else {
@@ -64,11 +89,65 @@ class EmulatorActivity : AppCompatActivity() {
         }.start()
     }
 
+    override fun onResume() {
+        super.onResume()
+        isActivityActive = true
+        lastFpsTime = 0L
+        frameCount = 0
+        Choreographer.getInstance().postFrameCallback(fpsCallback)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        isActivityActive = false
+        Choreographer.getInstance().removeFrameCallback(fpsCallback)
+    }
+
+    // دعم أزرار يد التحكم البلوتوث (Gamepad)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && isGamepadEvent(event)) {
+            retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && isGamepadEvent(event)) {
+            retroView?.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    // دعم عصا التحكم والأسهم في يد البلوتوث
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (event != null &&
+            (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
+            event.action == MotionEvent.ACTION_MOVE
+        ) {
+            val lx = event.getAxisValue(MotionEvent.AXIS_X)
+            val ly = event.getAxisValue(MotionEvent.AXIS_Y)
+            retroView?.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, lx, ly)
+
+            val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            retroView?.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, hatX, hatY)
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    private fun isGamepadEvent(event: KeyEvent): Boolean {
+        val src = event.source
+        return (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+    }
+
     private fun ensurePpssppAssets(systemDir: File) {
         val targetDir = File(systemDir, "PPSSPP")
         val marker = File(targetDir, ".assets_ready")
         if (marker.exists()) return
-
         copyAssetFolder("PPSSPP", targetDir)
         marker.writeText("ok")
     }
@@ -76,12 +155,9 @@ class EmulatorActivity : AppCompatActivity() {
     private fun copyAssetFolder(assetPath: String, outDir: File) {
         val list = assets.list(assetPath) ?: return
         if (list.isEmpty()) {
-            // إنه ملف وليس مجلداً
             outDir.parentFile?.mkdirs()
             assets.open(assetPath).use { input ->
-                outDir.outputStream().use { output ->
-                    input.copyTo(output)
-                }
+                outDir.outputStream().use { output -> input.copyTo(output) }
             }
         } else {
             outDir.mkdirs()
@@ -94,7 +170,8 @@ class EmulatorActivity : AppCompatActivity() {
     private fun copySafToCache(uri: Uri): File {
         val doc = DocumentFile.fromSingleUri(this, uri)
         val name = doc?.name ?: "game.iso"
-        val ext = if (name.lowercase().endsWith(".cso")) ".cso" else ".iso"
+        val dotIndex = name.lastIndexOf('.')
+        val ext = if (dotIndex != -1) name.substring(dotIndex).lowercase() else ".iso"
         val cacheGame = File(cacheDir, "active_game_${uri.toString().hashCode()}$ext")
 
         if (cacheGame.exists() && doc != null && cacheGame.length() == doc.length()) {
@@ -116,10 +193,9 @@ class EmulatorActivity : AppCompatActivity() {
 
     private fun startEmulator(gamePath: String, corePath: String, systemDir: File, romKeySource: String) {
         try {
-            val romKey = romKeySource.hashCode().toString()
+            romKey = romKeySource.hashCode().toString()
             val savesDir = File(filesDir, "saves").apply { mkdirs() }
-            val statesDir = File(filesDir, "states").apply { mkdirs() }
-            stateFile = File(statesDir, "$romKey.state")
+            statesDir = File(filesDir, "states").apply { mkdirs() }
 
             val resolution = intent.getStringExtra("RESOLUTION") ?: "960x544"
             val frameskip = intent.getStringExtra("FRAMESKIP") ?: "0"
@@ -148,6 +224,33 @@ class EmulatorActivity : AppCompatActivity() {
             setContentView(rootLayout)
         } catch (e: Throwable) {
             showError("خطأ أثناء تشغيل المحاكي:\n${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun currentStateFile(): File = File(statesDir, "${romKey}_slot$currentSlot.state")
+
+    private fun saveQuickState() {
+        try {
+            val bytes = retroView?.serializeState() ?: return
+            currentStateFile().writeBytes(bytes)
+            Toast.makeText(this, "تم الحفظ في الخانة $currentSlot", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "فشل الحفظ: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun loadQuickState() {
+        val file = currentStateFile()
+        if (!file.exists()) {
+            Toast.makeText(this, "لا يوجد حفظ في الخانة $currentSlot", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val ok = retroView?.unserializeState(file.readBytes()) ?: false
+            val msg = if (ok) "تمت الاستعادة من الخانة $currentSlot" else "تعذرت الاستعادة"
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "خطأ في الاستعادة: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -192,32 +295,21 @@ class EmulatorActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveQuickState() {
-        try {
-            val bytes = retroView?.serializeState() ?: return
-            stateFile.writeBytes(bytes)
-            Toast.makeText(this, "تم حفظ اللعبة بنجاح", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "فشل الحفظ: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun loadQuickState() {
-        if (!stateFile.exists()) {
-            Toast.makeText(this, "لا يوجد حفظ سابق لهذه اللعبة", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            val bytes = stateFile.readBytes()
-            val ok = retroView?.unserializeState(bytes) ?: false
-            val msg = if (ok) "تمت استعادة اللعبة" else "تعذرت استعادة الحالة"
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "خطأ في الاستعادة: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     private fun addTouchControls(root: FrameLayout) {
+        // عداد FPS في أعلى اليسار تحت زر L
+        fpsTextView = TextView(this).apply {
+            text = "FPS: --"
+            setTextColor(Color.GREEN)
+            setBackgroundColor(Color.argb(130, 0, 0, 0))
+            textSize = 13f
+            setPadding(14, 6, 14, 6)
+        }
+        root.addView(fpsTextView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply { setMargins(40, 150, 0, 0) })
+
         val lBtn = createPadButton("L", KeyEvent.KEYCODE_BUTTON_L1)
         root.addView(lBtn, FrameLayout.LayoutParams(220, 110, Gravity.TOP or Gravity.START).apply {
             setMargins(40, 30, 0, 0)
@@ -228,21 +320,46 @@ class EmulatorActivity : AppCompatActivity() {
             setMargins(0, 30, 40, 0)
         })
 
+        // الشريط العلوي: خانة الحفظ + حفظ + استعادة + تسريع 2x
         val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val slotBtn = Button(this).apply {
+            text = "خانة $currentSlot"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(140, 90, 60, 140))
+            setOnClickListener {
+                currentSlot = if (currentSlot >= 5) 1 else currentSlot + 1
+                text = "خانة $currentSlot"
+            }
+        }
         val saveBtn = Button(this).apply {
             text = "حفظ"
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(130, 20, 120, 60))
+            setBackgroundColor(Color.argb(140, 20, 120, 60))
             setOnClickListener { saveQuickState() }
         }
         val loadBtn = Button(this).apply {
             text = "استعادة"
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(130, 30, 90, 160))
+            setBackgroundColor(Color.argb(140, 30, 90, 160))
             setOnClickListener { loadQuickState() }
         }
+        val ffBtn = Button(this).apply {
+            text = "1x"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(140, 150, 90, 20))
+            setOnClickListener {
+                isFastForward = !isFastForward
+                retroView?.frameSpeed = if (isFastForward) 2 else 1
+                text = if (isFastForward) "2x >>" else "1x"
+            }
+        }
+
+        topBar.addView(slotBtn)
         topBar.addView(saveBtn)
         topBar.addView(loadBtn)
+        topBar.addView(ffBtn)
+
         root.addView(topBar, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
