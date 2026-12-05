@@ -51,7 +51,6 @@ jobs:
               except Exception:
                   return False
 
-          # جلب أحدث الإصدارات الرسمية من Releases
           candidates = []
           try:
               req = urllib.request.Request(
@@ -70,7 +69,6 @@ jobs:
 
           candidates += ["0.10.0", "0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.0"]
 
-          # فحص أول رابط فعلي موجود على JitPack أو Maven Central
           chosen_dep = None
           for v in candidates:
               checks = [
@@ -94,16 +92,52 @@ jobs:
               chosen_dep = "com.github.Swordfish90:LibretroDroid:0.9.0"
           print("Selected verified LibretroDroid dependency:", chosen_dep)
 
-          # 1. إضافة JitPack إلى android/build.gradle أو build.gradle.kts
-          for fname, repo_line in [
-              ("android/build.gradle", "        maven { url 'https://jitpack.io' }\n"),
-              ("android/build.gradle.kts", '        maven { url = uri("https://jitpack.io") }\n')
+          # 1. إضافة JitPack ورفع compileSdk إلى 36 لجميع الحزم الفرعية
+          for fname, repo_line, sdk_fix in [
+              (
+                  "android/build.gradle",
+                  "        maven { url 'https://jitpack.io' }\n",
+                  """
+          subprojects {
+              afterEvaluate { p ->
+                  if (p.hasProperty("android")) {
+                      p.android {
+                          if (compileSdkVersion == null || compileSdkVersion < 36) {
+                              compileSdk 36
+                          }
+                      }
+                  }
+              }
+          }
+          """
+              ),
+              (
+                  "android/build.gradle.kts",
+                  '        maven { url = uri("https://jitpack.io") }\n',
+                  """
+          subprojects {
+              afterEvaluate {
+                  extensions.findByType(com.android.build.api.dsl.LibraryExtension::class.java)?.apply {
+                      if ((compileSdk ?: 0) < 36) {
+                          compileSdk = 36
+                      }
+                  }
+              }
+          }
+          """
+              )
           ]:
               if os.path.exists(fname):
                   txt = open(fname).read()
                   if "jitpack.io" not in txt:
                       txt = txt.replace("mavenCentral()", "mavenCentral()\n" + repo_line)
-                      open(fname, "w").write(txt)
+                  if "compileSdk = 36" not in txt and "compileSdk 36" not in txt:
+                      target = 'subprojects {\n    project.evaluationDependsOn(":app")'
+                      if target in txt:
+                          txt = txt.replace(target, sdk_fix + "\n" + target)
+                      else:
+                          txt = sdk_fix + "\n" + txt
+                  open(fname, "w").write(txt)
 
           # 2. إضافة LibretroDroid و DocumentFile وضبط minSdk = 24
           for fname in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
