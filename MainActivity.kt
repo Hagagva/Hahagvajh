@@ -3,133 +3,172 @@ package com.example.psp_app
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import androidx.documentfile.provider.DocumentFile
+import com.github.junrar.Junrar
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.example.psp_app/emulator"
-    private val REQUEST_CODE_OPEN_TREE = 1001
-    private var pendingResult: MethodChannel.Result? = null
+    private val PICK_FOLDER_REQUEST = 1001
+    private var pendingFolderResult: MethodChannel.Result? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        copyPpssppAssetsIfNeeded()
-    }
+    private val supportedExtensions = listOf(".iso", ".cso", ".chd", ".pbp", ".elf", ".prx")
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "pickSafFolder" -> {
-                        pendingResult = result
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                        }
-                        startActivityForResult(intent, REQUEST_CODE_OPEN_TREE)
-                    }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "launchGame" -> {
+                    val path = call.argument<String>("path")
+                    val resolution = call.argument<String>("resolution") ?: "960x544"
+                    val frameskip = call.argument<String>("frameskip") ?: "0"
+                    val autoFrameskip = call.argument<String>("autoFrameskip") ?: "disabled"
 
-                    "listSafGames" -> {
-                        val treeUriStr = call.argument<String>("treeUri")
-                        if (treeUriStr != null) {
-                            result.success(scanSafFolder(Uri.parse(treeUriStr)))
-                        } else {
-                            result.success(emptyList<Map<String, String>>())
+                    if (path != null) {
+                        val intent = Intent(this, EmulatorActivity::class.java).apply {
+                            putExtra("ROM_PATH", path)
+                            putExtra("RESOLUTION", resolution)
+                            putExtra("FRAMESKIP", frameskip)
+                            putExtra("AUTO_FRAMESKIP", autoFrameskip)
                         }
+                        startActivity(intent)
+                        result.success(true)
+                    } else {
+                        result.error("INVALID_PATH", "مسار اللعبة غير صالح", null)
                     }
-
-                    "launchGame" -> {
-                        val romPath = call.argument<String>("romPath")
-                        if (romPath != null) {
-                            val intent = Intent(this, EmulatorActivity::class.java).apply {
-                                putExtra("ROM_PATH", romPath)
-                                putExtra("RESOLUTION", call.argument<String>("resolution") ?: "960x544")
-                                putExtra("FRAMESKIP", call.argument<String>("frameskip") ?: "0")
-                                putExtra("AUTO_FRAMESKIP", call.argument<String>("autoFrameskip") ?: "disabled")
-                            }
-                            startActivity(intent)
-                            result.success(true)
-                        } else {
-                            result.error("INVALID_PATH", "مسار اللعبة غير صالح", null)
-                        }
-                    }
-
-                    else -> result.notImplemented()
                 }
+
+                "pickFolder" -> {
+                    pendingFolderResult = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        )
+                    }
+                    startActivityForResult(intent, PICK_FOLDER_REQUEST)
+                }
+
+                "scanFolder" -> {
+                    val uriStr = call.argument<String>("uri")
+                    if (uriStr == null) {
+                        result.success(emptyList>())
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val games = scanSafFolder(Uri.parse(uriStr))
+                            runOnUiThread { result.success(games) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("SCAN_ERROR", e.message, null) }
+                        }
+                    }.start()
+                }
+
+                "extractArchive" -> {
+                    val path = call.argument<String>("path")
+                    val outDir = File(filesDir, "games").apply { mkdirs() }
+                    if (path == null) {
+                        result.error("ARG_ERROR", "المسار فارغ", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val file = File(path)
+                            val lower = file.name.lowercase()
+                            val extracted = when {
+                                lower.endsWith(".7z") -> extract7z(file, outDir)
+                                lower.endsWith(".rar") -> extractRar(file, outDir)
+                                else -> throw IllegalArgumentException("صيغة غير مدعومة")
+                            }
+                            runOnUiThread { result.success(extracted) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("EXTRACT_ERROR", e.message, null) }
+                        }
+                    }.start()
+                }
+
+                else -> result.notImplemented()
             }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_CODE_OPEN_TREE) {
+        if (requestCode == PICK_FOLDER_REQUEST) {
             val uri = data?.data
             if (resultCode == Activity.RESULT_OK && uri != null) {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-                pendingResult?.success(uri.toString())
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+                pendingFolderResult?.success(uri.toString())
             } else {
-                pendingResult?.success(null)
+                pendingFolderResult?.success(null)
             }
-            pendingResult = null
+            pendingFolderResult = null
         }
     }
 
-    private fun scanSafFolder(treeUri: Uri): List<Map<String, String>> {
-        val games = mutableListOf<Map<String, String>>()
-        val rootDir = DocumentFile.fromTreeUri(this, treeUri) ?: return games
+    private fun scanSafFolder(treeUri: Uri): List> {
+        val resultList = mutableListOf>()
+        val rootDoc = DocumentFile.fromTreeUri(this, treeUri) ?: return resultList
 
-        fun walk(dir: DocumentFile) {
+        fun traverse(dir: DocumentFile) {
             for (file in dir.listFiles()) {
                 if (file.isDirectory) {
-                    walk(file)
+                    traverse(file)
                 } else {
                     val name = file.name ?: continue
-                    val lower = name.lowercase()
-                    if (lower.endsWith(".iso") || lower.endsWith(".cso")) {
-                        games.add(
+                    if (supportedExtensions.any { name.lowercase().endsWith(it) }) {
+                        resultList.add(
                             mapOf(
                                 "name" to name,
-                                "uri" to file.uri.toString(),
-                                "size" to file.length().toString()
+                                "path" to file.uri.toString(),
+                                "size" to file.length()
                             )
                         )
                     }
                 }
             }
         }
-        walk(rootDir)
-        return games
+
+        traverse(rootDoc)
+        return resultList
     }
 
-    private fun copyPpssppAssetsIfNeeded() {
-        val targetDir = File(filesDir, "system/PPSSPP")
-        if (targetDir.exists() && targetDir.listFiles()?.isNotEmpty() == true) return
-
-        fun copyAssetFolder(assetPath: String, outDir: File) {
-            outDir.mkdirs()
-            val list = assets.list(assetPath) ?: return
-            for (name in list) {
-                val fullAssetPath = if (assetPath.isEmpty()) name else "$assetPath/$name"
-                val subList = assets.list(fullAssetPath)
-                val outFile = File(outDir, name)
-                if (subList != null && subList.isNotEmpty()) {
-                    copyAssetFolder(fullAssetPath, outFile)
-                } else {
-                    assets.open(fullAssetPath).use { input ->
-                        outFile.outputStream().use { output -> input.copyTo(output) }
+    private fun extract7z(archiveFile: File, destDir: File): List<String> {
+        val extracted = mutableListOf<String>()
+        SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+            var entry = sevenZ.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val outFile = File(destDir, File(entry.name).name)
+                    outFile.outputStream().use { out ->
+                        val buffer = ByteArray(1024 * 1024)
+                        var len: Int
+                        while (sevenZ.read(buffer).also { len = it } > 0) {
+                            out.write(buffer, 0, len)
+                        }
                     }
+                    extracted.add(outFile.absolutePath)
                 }
+                entry = sevenZ.nextEntry
             }
         }
+        return extracted
+    }
 
-        Thread { copyAssetFolder("PPSSPP", targetDir) }.start()
+    private fun extractRar(archiveFile: File, destDir: File): List<String> {
+        val files = Junrar.extract(archiveFile, destDir)
+        return files.filter { it.isFile }.map { it.absolutePath }
     }
 }
