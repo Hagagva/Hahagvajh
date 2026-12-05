@@ -41,7 +41,7 @@ jobs:
       - name: 5. ضبط إعدادات Gradle و AndroidManifest تلقائياً
         run: |
           python3 - << 'EOF'
-          import os, re, json, urllib.request
+          import os, re, json, shutil, glob, urllib.request
 
           def url_ok(url):
               try:
@@ -162,12 +162,13 @@ jobs:
                       txt += "\n" + deps
                   open(fname, "w").write(txt)
 
-          # 3. تفعيل extractNativeLibs وتسجيل EmulatorActivity في AndroidManifest.xml
+          # 3. تفعيل extractNativeLibs وتسجيل EmulatorActivity وتغيير اسم التطبيق
           manifest = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest):
               txt = open(manifest).read()
               if 'extractNativeLibs' not in txt:
                   txt = txt.replace('<application', '<application android:extractNativeLibs="true"', 1)
+              txt = re.sub(r'android:label="[^"]*"', 'android:label="Emulator"', txt, count=1)
               activity = '''        <activity
                       android:name=".EmulatorActivity"
                       android:screenOrientation="sensorLandscape"
@@ -177,6 +178,14 @@ jobs:
               if ".EmulatorActivity" not in txt:
                   txt = txt.replace("</application>", activity + "\n    </application>")
               open(manifest, "w").write(txt)
+
+          # 4. تطبيق الأيقونة تلقائياً إذا كانت موجودة باسم icon.png
+          if os.path.exists("icon.png"):
+              for d in glob.glob("android/app/src/main/res/mipmap-*"):
+                  if "anydpi" in d:
+                      shutil.rmtree(d, ignore_errors=True)
+                  else:
+                      shutil.copy("icon.png", os.path.join(d, "ic_launcher.png"))
           EOF
 
       - name: 6. تحميل نواة PPSSPP تلقائياً (arm64-v8a)
