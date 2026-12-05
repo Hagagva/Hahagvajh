@@ -1,0 +1,7 @@
+// تأكد من ضبط minSdk = 24 وإضافة المكتبتين في android/app/build.gradle
+// وتأكد من وجود maven { url 'https://jitpack.io' } في android/settings.gradle
+
+dependencies {
+    implementation 'com.github.Swordfish90:LibretroDroid:0.11.0'
+    implementation 'androidx.documentfile:documentfile:1.0.1'
+}

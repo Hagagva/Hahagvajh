@@ -1,0 +1,6 @@
+<!-- أضف هذا التعريف داخل وسم <application> في AndroidManifest.xml -->
+<activity
+    android:name=".EmulatorActivity"
+    android:screenOrientation="sensorLandscape"
+    android:theme="@style/Theme.AppCompat.NoActionBar"
+    android:configChanges="orientation|keyboardHidden|screenSize" />
