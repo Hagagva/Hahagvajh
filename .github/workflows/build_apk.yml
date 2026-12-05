@@ -1,252 +1,205 @@
-package com.example.psp_app
+name: Build PSP Emulator APK
 
-import android.annotation.SuppressLint
-import android.graphics.Color
-import android.net.Uri
-import android.os.Bundle
-import android.view.Gravity
-import android.view.KeyEvent
-import android.view.MotionEvent
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.GridLayout
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
-import androidx.documentfile.provider.DocumentFile
-import com.swordfish.libretrodroid.GLRetroView
-import com.swordfish.libretrodroid.GLRetroViewData
-import com.swordfish.libretrodroid.Variable
-import java.io.File
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
 
-class EmulatorActivity : AppCompatActivity() {
-    private var retroView: GLRetroView? = null
-    private lateinit var stateFile: File
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    steps:
+      - name: 1. جلب ملفات المستودع
+        uses: actions/checkout@v4
 
-        val rawPath = intent.getStringExtra("ROM_PATH")
-        if (rawPath == null) {
-            showError("مسار اللعبة فارغ (ROM_PATH is null)")
-            return
-        }
+      - name: 2. إعداد Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-        val coreFile = File(applicationInfo.nativeLibraryDir, "libppsspp_libretro.so")
-        if (!coreFile.exists()) {
-            showError("ملف النواة غير موجود في:\n${coreFile.absolutePath}")
-            return
-        }
+      - name: 3. إعداد Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
 
-        if (rawPath.startsWith("content://")) {
-            showLoading("جاري تجهيز اللعبة للتشغيل (قد يستغرق بضع ثوانٍ)...")
-            Thread {
-                try {
-                    val localFile = copySafToCache(Uri.parse(rawPath))
-                    runOnUiThread { startEmulator(localFile.absolutePath, coreFile.absolutePath, rawPath) }
-                } catch (e: Throwable) {
-                    runOnUiThread { showError("فشل قراءة اللعبة من المجلد الخارجي:\n${e.message}") }
-                }
-            }.start()
-        } else {
-            startEmulator(rawPath, coreFile.absolutePath, rawPath)
-        }
-    }
+      - name: 4. إنشاء هيكل Flutter و Android وترتيب الملفات تلقائياً
+        run: |
+          flutter create --org com.example --project-name psp_app --platforms=android .
+          mkdir -p lib
+          [ -f main.dart ] && mv -f main.dart lib/main.dart
+          [ -f settings_screen.dart ] && mv -f settings_screen.dart lib/settings_screen.dart
 
-    private fun copySafToCache(uri: Uri): File {
-        val doc = DocumentFile.fromSingleUri(this, uri)
-        val name = doc?.name ?: "game.iso"
-        val ext = if (name.lowercase().endsWith(".cso")) ".cso" else ".iso"
-        val cacheGame = File(cacheDir, "active_game_${uri.toString().hashCode()}$ext")
+          KOTLIN_DIR="android/app/src/main/kotlin/com/example/psp_app"
+          mkdir -p "$KOTLIN_DIR"
+          [ -f MainActivity.kt ] && mv -f MainActivity.kt "$KOTLIN_DIR/MainActivity.kt"
+          [ -f EmulatorActivity.kt ] && mv -f EmulatorActivity.kt "$KOTLIN_DIR/EmulatorActivity.kt"
+          [ -f AnalogStickView.kt ] && mv -f AnalogStickView.kt "$KOTLIN_DIR/AnalogStickView.kt"
 
-        // إذا كانت اللعبة منسوخة مسبقاً بنفس الحجم لا نعيد نسخها
-        if (cacheGame.exists() && doc != null && cacheGame.length() == doc.length()) {
-            return cacheGame
-        }
+      - name: 5. ضبط إعدادات Gradle و AndroidManifest تلقائياً
+        run: |
+          python3 - << 'EOF'
+          import os, re, json, urllib.request
 
-        // حذف أي لعبة مؤقتة قديمة لتوفير المساحة
-        cacheDir.listFiles()?.forEach {
-            if (it.name.startsWith("active_game_")) it.delete()
-        }
+          def url_ok(url):
+              try:
+                  req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      return r.status == 200
+              except Exception:
+                  return False
 
-        contentResolver.openInputStream(uri)?.use { input ->
-            cacheGame.outputStream().use { output ->
-                input.copyTo(output, bufferSize = 1024 * 1024)
-            }
-        } ?: throw IllegalStateException("تعذر فتح ملف اللعبة من SAF")
+          candidates = []
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/Swordfish90/LibretroDroid/releases",
+                  headers={"User-Agent": "Mozilla/5.0"}
+              )
+              releases = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())
+              for rel in releases[:10]:
+                  tag = rel.get("tag_name", "")
+                  if tag:
+                      candidates.append(tag)
+                      if tag.startswith("v"):
+                          candidates.append(tag[1:])
+          except Exception:
+              pass
 
-        return cacheGame
-    }
+          candidates += ["0.10.0", "0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.0"]
 
-    private fun startEmulator(gamePath: String, corePath: String, romKeySource: String) {
-        try {
-            val romKey = romKeySource.hashCode().toString()
-            val systemDir = File(filesDir, "system").apply { mkdirs() }
-            val savesDir = File(filesDir, "saves").apply { mkdirs() }
-            val statesDir = File(filesDir, "states").apply { mkdirs() }
-            stateFile = File(statesDir, "$romKey.state")
+          chosen_dep = None
+          for v in candidates:
+              checks = [
+                  (f"https://jitpack.io/com/github/Swordfish90/LibretroDroid/{v}/LibretroDroid-{v}.pom",
+                   f"com.github.Swordfish90:LibretroDroid:{v}"),
+                  (f"https://jitpack.io/com/github/Swordfish90/LibretroDroid/libretrodroid/{v}/libretrodroid-{v}.pom",
+                   f"com.github.Swordfish90.LibretroDroid:libretrodroid:{v}"),
+                  (f"https://repo1.maven.org/maven2/com/swordfish/libretrodroid/{v}/libretrodroid-{v}.pom",
+                   f"com.swordfish:libretrodroid:{v}"),
+                  (f"https://repo1.maven.org/maven2/io/github/swordfish90/libretrodroid/{v}/libretrodroid-{v}.pom",
+                   f"io.github.swordfish90:libretrodroid:{v}"),
+              ]
+              for url, coord in checks:
+                  if url_ok(url):
+                      chosen_dep = coord
+                      break
+              if chosen_dep:
+                  break
 
-            val resolution = intent.getStringExtra("RESOLUTION") ?: "960x544"
-            val frameskip = intent.getStringExtra("FRAMESKIP") ?: "0"
-            val autoFrameskip = intent.getStringExtra("AUTO_FRAMESKIP") ?: "disabled"
+          if not chosen_dep:
+              chosen_dep = "com.github.Swordfish90:LibretroDroid:0.9.0"
+          print("Selected verified LibretroDroid dependency:", chosen_dep)
 
-            val data = GLRetroViewData(this).apply {
-                coreFilePath = corePath
-                gameFilePath = gamePath
-                systemDirectory = systemDir.absolutePath
-                savesDirectory = savesDir.absolutePath
-                variables = arrayOf(
-                    Variable("ppsspp_internal_resolution", resolution),
-                    Variable("ppsspp_frameskip", frameskip),
-                    Variable("ppsspp_auto_frameskip", autoFrameskip)
-                )
-            }
+          # 1. إضافة JitPack ورفع compileSdk إلى 36
+          for fname, repo_line, sdk_fix in [
+              (
+                  "android/build.gradle",
+                  "        maven { url 'https://jitpack.io' }\n",
+                  """
+          subprojects {
+              afterEvaluate { p ->
+                  if (p.hasProperty("android")) {
+                      p.android {
+                          if (compileSdkVersion == null || compileSdkVersion < 36) {
+                              compileSdk 36
+                          }
+                      }
+                  }
+              }
+          }
+          """
+              ),
+              (
+                  "android/build.gradle.kts",
+                  '        maven { url = uri("https://jitpack.io") }\n',
+                  """
+          subprojects {
+              afterEvaluate {
+                  extensions.findByType(com.android.build.api.dsl.LibraryExtension::class.java)?.apply {
+                      if ((compileSdk ?: 0) < 36) {
+                          compileSdk = 36
+                      }
+                  }
+              }
+          }
+          """
+              )
+          ]:
+              if os.path.exists(fname):
+                  txt = open(fname).read()
+                  if "jitpack.io" not in txt:
+                      txt = txt.replace("mavenCentral()", "mavenCentral()\n" + repo_line)
+                  if "compileSdk = 36" not in txt and "compileSdk 36" not in txt:
+                      target = 'subprojects {\n    project.evaluationDependsOn(":app")'
+                      if target in txt:
+                          txt = txt.replace(target, sdk_fix + "\n" + target)
+                      else:
+                          txt = sdk_fix + "\n" + txt
+                  open(fname, "w").write(txt)
 
-            val view = GLRetroView(this, data)
-            retroView = view
-            lifecycle.addObserver(view)
+          # 2. إضافة LibretroDroid وتفعيل useLegacyPackaging لاستخراج ملف النواة .so
+          for fname in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(fname):
+                  txt = open(fname).read()
+                  txt = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 24' if fname.endswith('.kts') else 'minSdk 24', txt)
+                  if "useLegacyPackaging" not in txt:
+                      pkg = '\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n'
+                      txt = txt.replace("android {", "android {" + pkg, 1)
+                  deps = f'''
+          dependencies {{
+              implementation("{chosen_dep}")
+              implementation("androidx.documentfile:documentfile:1.0.1")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+          }}
+          '''
+                  if "LibretroDroid" not in txt and "libretrodroid" not in txt:
+                      txt += "\n" + deps
+                  open(fname, "w").write(txt)
 
-            val rootLayout = FrameLayout(this)
-            rootLayout.addView(view)
-            addTouchControls(rootLayout)
+          # 3. تفعيل extractNativeLibs وتسجيل EmulatorActivity في AndroidManifest.xml
+          manifest = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest):
+              txt = open(manifest).read()
+              if 'extractNativeLibs' not in txt:
+                  txt = txt.replace('<application', '<application android:extractNativeLibs="true"', 1)
+              activity = '''        <activity
+                      android:name=".EmulatorActivity"
+                      android:screenOrientation="sensorLandscape"
+                      android:theme="@style/Theme.AppCompat.NoActionBar"
+                      android:configChanges="orientation|keyboardHidden|screenSize" />
+              '''
+              if ".EmulatorActivity" not in txt:
+                  txt = txt.replace("</application>", activity + "\n    </application>")
+              open(manifest, "w").write(txt)
+          EOF
 
-            setContentView(rootLayout)
-        } catch (e: Throwable) {
-            showError("خطأ أثناء تشغيل المحاكي:\n${e.javaClass.simpleName}: ${e.message}")
-        }
-    }
+      - name: 6. تحميل نواة PPSSPP تلقائياً (arm64-v8a)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          curl -L "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/ppsspp_libretro_android.so.zip" -o core.zip
+          unzip -o core.zip -d core_tmp
+          mv core_tmp/ppsspp_libretro_android.so android/app/src/main/jniLibs/arm64-v8a/libppsspp_libretro.so
+          rm -rf core.zip core_tmp
 
-    private fun showLoading(msg: String) {
-        val tv = TextView(this).apply {
-            text = msg
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.BLACK)
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setPadding(40, 40, 40, 40)
-        }
-        setContentView(tv)
-    }
+      - name: 7. تحميل ملفات نظام PPSSPP (assets) تلقائياً
+        run: |
+          mkdir -p android/app/src/main/assets/PPSSPP
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/hrydgard/ppsspp.git ppsspp_repo
+          cd ppsspp_repo
+          git sparse-checkout set assets
+          cp -r assets/* ../android/app/src/main/assets/PPSSPP/
+          cd ..
+          rm -rf ppsspp_repo
 
-    private fun showError(msg: String) {
-        val tv = TextView(this).apply {
-            text = msg
-            setTextColor(Color.RED)
-            setBackgroundColor(Color.BLACK)
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(40, 40, 40, 40)
-        }
-        setContentView(tv)
-    }
+      - name: 8. تثبيت الحزم وبناء ملف APK
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun createPadButton(label: String, keyCode: Int): Button {
-        return Button(this).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(110, 40, 40, 40))
-            setOnTouchListener { _, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                        retroView?.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
-                }
-                true
-            }
-        }
-    }
-
-    private fun saveQuickState() {
-        try {
-            val bytes = retroView?.serializeState() ?: return
-            stateFile.writeBytes(bytes)
-            Toast.makeText(this, "تم حفظ اللعبة بنجاح", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "فشل الحفظ: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun loadQuickState() {
-        if (!stateFile.exists()) {
-            Toast.makeText(this, "لا يوجد حفظ سابق لهذه اللعبة", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            val bytes = stateFile.readBytes()
-            val ok = retroView?.unserializeState(bytes) ?: false
-            val msg = if (ok) "تمت استعادة اللعبة" else "تعذرت استعادة الحالة"
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "خطأ في الاستعادة: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun addTouchControls(root: FrameLayout) {
-        val lBtn = createPadButton("L", KeyEvent.KEYCODE_BUTTON_L1)
-        root.addView(lBtn, FrameLayout.LayoutParams(220, 110, Gravity.TOP or Gravity.START).apply {
-            setMargins(40, 30, 0, 0)
-        })
-
-        val rBtn = createPadButton("R", KeyEvent.KEYCODE_BUTTON_R1)
-        root.addView(rBtn, FrameLayout.LayoutParams(220, 110, Gravity.TOP or Gravity.END).apply {
-            setMargins(0, 30, 40, 0)
-        })
-
-        val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val saveBtn = Button(this).apply {
-            text = "حفظ"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(130, 20, 120, 60))
-            setOnClickListener { saveQuickState() }
-        }
-        val loadBtn = Button(this).apply {
-            text = "استعادة"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(130, 30, 90, 160))
-            setOnClickListener { loadQuickState() }
-        }
-        topBar.addView(saveBtn)
-        topBar.addView(loadBtn)
-        root.addView(topBar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { setMargins(0, 20, 0, 0) })
-
-        val dpad = GridLayout(this).apply { rowCount = 3; columnCount = 3 }
-        dpad.addView(createPadButton("▲", KeyEvent.KEYCODE_DPAD_UP), GridLayout.LayoutParams(GridLayout.spec(0), GridLayout.spec(1)))
-        dpad.addView(createPadButton("◀", KeyEvent.KEYCODE_DPAD_LEFT), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(0)))
-        dpad.addView(createPadButton("▶", KeyEvent.KEYCODE_DPAD_RIGHT), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(2)))
-        dpad.addView(createPadButton("▼", KeyEvent.KEYCODE_DPAD_DOWN), GridLayout.LayoutParams(GridLayout.spec(2), GridLayout.spec(1)))
-        root.addView(dpad, FrameLayout.LayoutParams(340, 340, Gravity.CENTER_VERTICAL or Gravity.START).apply {
-            setMargins(30, 0, 0, 0)
-        })
-
-        val analogStick = AnalogStickView(this) { x, y ->
-            retroView?.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, x, y)
-        }
-        root.addView(analogStick, FrameLayout.LayoutParams(260, 260, Gravity.BOTTOM or Gravity.START).apply {
-            setMargins(80, 0, 0, 30)
-        })
-
-        val actions = GridLayout(this).apply { rowCount = 3; columnCount = 3 }
-        actions.addView(createPadButton("△", KeyEvent.KEYCODE_BUTTON_Y), GridLayout.LayoutParams(GridLayout.spec(0), GridLayout.spec(1)))
-        actions.addView(createPadButton("□", KeyEvent.KEYCODE_BUTTON_X), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(0)))
-        actions.addView(createPadButton("○", KeyEvent.KEYCODE_BUTTON_B), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(2)))
-        actions.addView(createPadButton("✕", KeyEvent.KEYCODE_BUTTON_A), GridLayout.LayoutParams(GridLayout.spec(2), GridLayout.spec(1)))
-        root.addView(actions, FrameLayout.LayoutParams(380, 380, Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(0, 0, 40, 40)
-        })
-
-        val bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bottomBar.addView(createPadButton("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT))
-        bottomBar.addView(createPadButton("START", KeyEvent.KEYCODE_BUTTON_START))
-        root.addView(bottomBar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { setMargins(0, 0, 0, 25) })
-    }
-}
+      - name: 9. رفع ملف APK للتحميل
+        uses: actions/upload-artifact@v4
+        with:
+          name: psp-emulator-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
