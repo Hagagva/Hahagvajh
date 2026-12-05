@@ -1,0 +1,115 @@
+name: Build PSP Emulator APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. جلب ملفات المستودع
+        uses: actions/checkout@v4
+
+      - name: 2. إعداد Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 3. إعداد Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: 4. إنشاء هيكل Flutter و Android وترتيب الملفات تلقائياً
+        run: |
+          flutter create --org com.example --project-name psp_app --platforms=android .
+          mkdir -p lib
+          [ -f main.dart ] && mv -f main.dart lib/main.dart
+          [ -f settings_screen.dart ] && mv -f settings_screen.dart lib/settings_screen.dart
+
+          KOTLIN_DIR="android/app/src/main/kotlin/com/example/psp_app"
+          mkdir -p "$KOTLIN_DIR"
+          [ -f MainActivity.kt ] && mv -f MainActivity.kt "$KOTLIN_DIR/MainActivity.kt"
+          [ -f EmulatorActivity.kt ] && mv -f EmulatorActivity.kt "$KOTLIN_DIR/EmulatorActivity.kt"
+          [ -f AnalogStickView.kt ] && mv -f AnalogStickView.kt "$KOTLIN_DIR/AnalogStickView.kt"
+
+      - name: 5. ضبط إعدادات Gradle و AndroidManifest تلقائياً
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          # 1. إضافة JitPack إلى android/build.gradle أو build.gradle.kts
+          for fname, repo_line in [
+              ("android/build.gradle", "        maven { url 'https://jitpack.io' }\n"),
+              ("android/build.gradle.kts", '        maven { url = uri("https://jitpack.io") }\n')
+          ]:
+              if os.path.exists(fname):
+                  txt = open(fname).read()
+                  if "jitpack.io" not in txt:
+                      txt = txt.replace("mavenCentral()", "mavenCentral()\n" + repo_line)
+                      open(fname, "w").write(txt)
+
+          # 2. إضافة LibretroDroid و DocumentFile وضبط minSdk = 24
+          for fname in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(fname):
+                  txt = open(fname).read()
+                  txt = re.sub(r'minSdk\s*=?\s*flutter\.minSdkVersion', 'minSdk = 24' if fname.endswith('.kts') else 'minSdk 24', txt)
+                  deps = '''
+          dependencies {
+              implementation("com.github.Swordfish90:LibretroDroid:0.11.0")
+              implementation("androidx.documentfile:documentfile:1.0.1")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+          }
+          '''
+                  if "LibretroDroid" not in txt:
+                      txt += "\n" + deps
+                  open(fname, "w").write(txt)
+
+          # 3. تسجيل EmulatorActivity في AndroidManifest.xml
+          manifest = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest):
+              txt = open(manifest).read()
+              activity = '''        <activity
+                      android:name=".EmulatorActivity"
+                      android:screenOrientation="sensorLandscape"
+                      android:theme="@style/Theme.AppCompat.NoActionBar"
+                      android:configChanges="orientation|keyboardHidden|screenSize" />
+              '''
+              if ".EmulatorActivity" not in txt:
+                  txt = txt.replace("</application>", activity + "\n    </application>")
+                  open(manifest, "w").write(txt)
+          EOF
+
+      - name: 6. تحميل نواة PPSSPP تلقائياً (arm64-v8a)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          curl -L "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/ppsspp_libretro_android.so.zip" -o core.zip
+          unzip -o core.zip -d core_tmp
+          mv core_tmp/ppsspp_libretro_android.so android/app/src/main/jniLibs/arm64-v8a/libppsspp_libretro.so
+          rm -rf core.zip core_tmp
+
+      - name: 7. تحميل ملفات نظام PPSSPP (assets) تلقائياً
+        run: |
+          mkdir -p android/app/src/main/assets/PPSSPP
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/hrydgard/ppsspp.git ppsspp_repo
+          cd ppsspp_repo
+          git sparse-checkout set assets
+          cp -r assets/* ../android/app/src/main/assets/PPSSPP/
+          cd ..
+          rm -rf ppsspp_repo
+
+      - name: 8. تثبيت الحزم وبناء ملف APK
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+
+      - name: 9. رفع ملف APK للتحميل
+        uses: actions/upload-artifact@v4
+        with:
+          name: psp-emulator-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
