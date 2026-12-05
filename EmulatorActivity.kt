@@ -29,7 +29,9 @@ class EmulatorActivity : AppCompatActivity() {
     private var currentSlot: Int = 1
     private var isFastForward: Boolean = false
 
-    // عداد الإطارات (FPS)
+    private var touchOpacity: Float = 0.5f
+    private var touchScale: Float = 1.0f
+
     private var fpsTextView: TextView? = null
     private var frameCount = 0
     private var lastFpsTime = 0L
@@ -59,6 +61,9 @@ class EmulatorActivity : AppCompatActivity() {
             showError("مسار اللعبة فارغ (ROM_PATH is null)")
             return
         }
+
+        touchOpacity = intent.getFloatExtra("TOUCH_OPACITY", 0.5f).coerceIn(0.15f, 1.0f)
+        touchScale = intent.getFloatExtra("TOUCH_SCALE", 1.0f).coerceIn(0.7f, 1.4f)
 
         val coreFile = File(applicationInfo.nativeLibraryDir, "libppsspp_libretro.so")
         if (!coreFile.exists()) {
@@ -103,7 +108,6 @@ class EmulatorActivity : AppCompatActivity() {
         Choreographer.getInstance().removeFrameCallback(fpsCallback)
     }
 
-    // دعم أزرار يد التحكم البلوتوث (Gamepad)
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (event != null && isGamepadEvent(event)) {
             retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
@@ -120,7 +124,6 @@ class EmulatorActivity : AppCompatActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
-    // دعم عصا التحكم والأسهم في يد البلوتوث
     override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
         if (event != null &&
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
@@ -200,6 +203,7 @@ class EmulatorActivity : AppCompatActivity() {
             val resolution = intent.getStringExtra("RESOLUTION") ?: "960x544"
             val frameskip = intent.getStringExtra("FRAMESKIP") ?: "0"
             val autoFrameskip = intent.getStringExtra("AUTO_FRAMESKIP") ?: "disabled"
+            val cheats = intent.getStringExtra("CHEATS") ?: "disabled"
 
             val data = GLRetroViewData(this).apply {
                 coreFilePath = corePath
@@ -209,7 +213,8 @@ class EmulatorActivity : AppCompatActivity() {
                 variables = arrayOf(
                     Variable("ppsspp_internal_resolution", resolution),
                     Variable("ppsspp_frameskip", frameskip),
-                    Variable("ppsspp_auto_frameskip", autoFrameskip)
+                    Variable("ppsspp_auto_frameskip", autoFrameskip),
+                    Variable("ppsspp_cheats", cheats)
                 )
             }
 
@@ -280,10 +285,12 @@ class EmulatorActivity : AppCompatActivity() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun createPadButton(label: String, keyCode: Int): Button {
+        val alphaVal = (touchOpacity * 255).toInt().coerceIn(35, 255)
         return Button(this).apply {
             text = label
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(110, 40, 40, 40))
+            alpha = touchOpacity
+            setBackgroundColor(Color.argb(alphaVal, 40, 40, 40))
             setOnTouchListener { _, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
@@ -295,8 +302,9 @@ class EmulatorActivity : AppCompatActivity() {
         }
     }
 
+    private fun sc(size: Int): Int = (size * touchScale).toInt()
+
     private fun addTouchControls(root: FrameLayout) {
-        // عداد FPS في أعلى اليسار تحت زر L
         fpsTextView = TextView(this).apply {
             text = "FPS: --"
             setTextColor(Color.GREEN)
@@ -308,20 +316,22 @@ class EmulatorActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.START
-        ).apply { setMargins(40, 150, 0, 0) })
+        ).apply { setMargins(40, sc(110) + 40, 0, 0) })
 
         val lBtn = createPadButton("L", KeyEvent.KEYCODE_BUTTON_L1)
-        root.addView(lBtn, FrameLayout.LayoutParams(220, 110, Gravity.TOP or Gravity.START).apply {
+        root.addView(lBtn, FrameLayout.LayoutParams(sc(220), sc(110), Gravity.TOP or Gravity.START).apply {
             setMargins(40, 30, 0, 0)
         })
 
         val rBtn = createPadButton("R", KeyEvent.KEYCODE_BUTTON_R1)
-        root.addView(rBtn, FrameLayout.LayoutParams(220, 110, Gravity.TOP or Gravity.END).apply {
+        root.addView(rBtn, FrameLayout.LayoutParams(sc(220), sc(110), Gravity.TOP or Gravity.END).apply {
             setMargins(0, 30, 40, 0)
         })
 
-        // الشريط العلوي: خانة الحفظ + حفظ + استعادة + تسريع 2x
-        val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            alpha = (touchOpacity + 0.2f).coerceAtMost(1.0f)
+        }
 
         val slotBtn = Button(this).apply {
             text = "خانة $currentSlot"
@@ -371,14 +381,14 @@ class EmulatorActivity : AppCompatActivity() {
         dpad.addView(createPadButton("◀", KeyEvent.KEYCODE_DPAD_LEFT), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(0)))
         dpad.addView(createPadButton("▶", KeyEvent.KEYCODE_DPAD_RIGHT), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(2)))
         dpad.addView(createPadButton("▼", KeyEvent.KEYCODE_DPAD_DOWN), GridLayout.LayoutParams(GridLayout.spec(2), GridLayout.spec(1)))
-        root.addView(dpad, FrameLayout.LayoutParams(340, 340, Gravity.CENTER_VERTICAL or Gravity.START).apply {
+        root.addView(dpad, FrameLayout.LayoutParams(sc(340), sc(340), Gravity.CENTER_VERTICAL or Gravity.START).apply {
             setMargins(30, 0, 0, 0)
         })
 
         val analogStick = AnalogStickView(this) { x, y ->
             retroView?.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, x, y)
-        }
-        root.addView(analogStick, FrameLayout.LayoutParams(260, 260, Gravity.BOTTOM or Gravity.START).apply {
+        }.apply { alpha = touchOpacity }
+        root.addView(analogStick, FrameLayout.LayoutParams(sc(260), sc(260), Gravity.BOTTOM or Gravity.START).apply {
             setMargins(80, 0, 0, 30)
         })
 
@@ -387,7 +397,7 @@ class EmulatorActivity : AppCompatActivity() {
         actions.addView(createPadButton("□", KeyEvent.KEYCODE_BUTTON_X), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(0)))
         actions.addView(createPadButton("○", KeyEvent.KEYCODE_BUTTON_B), GridLayout.LayoutParams(GridLayout.spec(1), GridLayout.spec(2)))
         actions.addView(createPadButton("✕", KeyEvent.KEYCODE_BUTTON_A), GridLayout.LayoutParams(GridLayout.spec(2), GridLayout.spec(1)))
-        root.addView(actions, FrameLayout.LayoutParams(380, 380, Gravity.BOTTOM or Gravity.END).apply {
+        root.addView(actions, FrameLayout.LayoutParams(sc(380), sc(380), Gravity.BOTTOM or Gravity.END).apply {
             setMargins(0, 0, 40, 40)
         })
 
